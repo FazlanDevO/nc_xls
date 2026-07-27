@@ -3,6 +3,7 @@ import os
 import time
 import pandas as pd
 import paramiko
+from collections import defaultdict
 
 
 # ==========================
@@ -19,6 +20,7 @@ JUMP_PASS = "password123"
 def ssh_connect(host, user, password):
 
     ssh = paramiko.SSHClient()
+
     ssh.set_missing_host_key_policy(
         paramiko.AutoAddPolicy()
     )
@@ -36,74 +38,88 @@ def ssh_connect(host, user, password):
 
 
 
-def run_nc_test(jump_ssh, source, user, password, dest, port):
+def read_output(shell, wait=2):
 
-    result = ""
+    time.sleep(wait)
 
-    try:
+    output = ""
 
-        shell = jump_ssh.invoke_shell()
+    while shell.recv_ready():
 
-        time.sleep(1)
+        output += shell.recv(65535).decode()
 
-        # SSH from jumphost to source
+    return output
+
+
+
+def login_source(shell, source, user, password):
+
+    shell.send(
+        f"ssh {user}@{source}\n"
+    )
+
+    output = read_output(shell, 2)
+
+
+    # Accept SSH fingerprint
+
+    if "yes/no" in output.lower():
+
+        shell.send("yes\n")
+
+        output += read_output(shell, 1)
+
+
+
+    # Password
+
+    if "password" in output.lower():
+
         shell.send(
-            f"ssh {user}@{source}\n"
+            password + "\n"
         )
 
-        time.sleep(2)
-
-        output = shell.recv(65535).decode()
+        output += read_output(shell, 3)
 
 
-        # Accept SSH fingerprint
-        if "yes/no" in output:
-            shell.send("yes\n")
-            time.sleep(1)
+    return output
 
 
-        # Password prompt
-        if "password" in output.lower():
-            shell.send(password + "\n")
-            time.sleep(3)
+
+def run_nc(shell, destination, port):
+
+    cmd = (
+        f"nc -zvw5 "
+        f"{destination} "
+        f"{port}\n"
+    )
+
+    shell.send(cmd)
 
 
-        # Run nc
-        cmd = f"nc -zvw5 {dest} {port}\n"
-
-        shell.send(cmd)
-
-        time.sleep(3)
-
-        result = shell.recv(65535).decode()
+    output = read_output(shell, 3)
 
 
-        shell.send("exit\n")
+    if (
+        "succeeded" in output.lower()
+        or "open" in output.lower()
+    ):
+
+        status = "SUCCESS"
+
+    else:
+
+        status = "FAILED"
 
 
-        if (
-            "succeeded" in result.lower()
-            or "open" in result.lower()
-        ):
-            status = "SUCCESS"
-
-        else:
-            status = "FAILED"
-
-
-    except Exception as e:
-
-        status = "ERROR"
-        result = str(e)
-
-
-    return status, result.strip()
+    return status, output.strip()
 
 
 
 # ==========================
 # Main
 # ==========================
+
 
 if len(sys.argv) < 2:
 
@@ -134,17 +150,99 @@ OUTPUT_FILE = (
 )
 
 
-print(f"Input : {INPUT_FILE}")
+
+print(
+    f"Reading input: {INPUT_FILE}"
+)
+
 
 
 df = pd.read_excel(INPUT_FILE)
 
 
 
-# Connect jump host
+# =====================================
+# Group tests by SourceHost
+# =====================================
+
+
+source_tests = defaultdict(list)
+
+
+for _, row in df.iterrows():
+
+
+    sources = (
+        str(row["SourceHost"])
+        .splitlines()
+    )
+
+
+    destinations = (
+        str(row["DestinationIP"])
+        .splitlines()
+    )
+
+
+    user = str(row["user"]).strip()
+
+    password = str(row["pass"]).strip()
+
+    port = str(row["Port"]).strip()
+
+    urgrow = str(row["Row"]).strip()
+
+
+
+    for source in sources:
+
+        source = source.strip()
+
+
+        if not source:
+            continue
+
+
+
+        for destination in destinations:
+
+            destination = destination.strip()
+
+
+            if not destination:
+                continue
+
+
+
+            source_tests[source].append({
+
+                "destination": destination,
+
+                "port": port,
+
+                "user": user,
+
+                "password": password,
+
+                "urgRow": urgrow
+
+            })
+
+
 
 print(
-    f"Connecting to jumphost {JUMP_HOST}"
+    f"Total source servers: {len(source_tests)}"
+)
+
+
+
+# =====================================
+# Connect Jumphost
+# =====================================
+
+
+print(
+    "Connecting to jumphost..."
 )
 
 
@@ -159,55 +257,54 @@ jump_ssh = ssh_connect(
 results = []
 
 
-for index, row in df.iterrows():
+
+# =====================================
+# Login once per SourceHost
+# =====================================
 
 
-    # Split multiple IPs in same cell
-
-    sources = str(row["SourceHost"]).splitlines()
-
-    destinations = str(row["DestinationIP"]).splitlines()
-
-    urgrow = str(row["Row"]).strip()
-
-    user = str(row["user"]).strip()
-
-    password = str(row["pass"]).strip()
-
-    port = str(row["Port"]).strip()
+for source, tests in source_tests.items():
 
 
-
-    for source in sources:
-
-        source = source.strip()
-
-
-        if not source:
-            continue
+    print(
+        f"\nConnecting source: {source}"
+    )
 
 
-        for dest in destinations:
-
-            dest = dest.strip()
+    first = tests[0]
 
 
-            if not dest:
-                continue
+    shell = jump_ssh.invoke_shell()
+
+
+    try:
+
+
+        login_source(
+            shell,
+            source,
+            first["user"],
+            first["password"]
+        )
+
+
+
+        for test in tests:
 
 
             print(
-                f"Testing {source} -> {dest}:{port}"
+                f"  nc {test['destination']}:{test['port']}"
             )
 
 
-            status, output = run_nc_test(
-                jump_ssh,
-                source,
-                user,
-                password,
-                dest,
-                port
+            status, output = run_nc(
+
+                shell,
+
+                test["destination"],
+
+                test["port"]
+
             )
 
 
@@ -215,17 +312,46 @@ for index, row in df.iterrows():
 
                 "SourceHost": source,
 
-                "DestinationIP": dest,
+                "DestinationIP": test["destination"],
 
-                "Port": port,
+                "Port": test["port"],
 
                 "Status": status,
 
                 "Output": output,
 
-                "Row": urgrow
+                "urgRow": urgRow
 
             })
+
+
+
+        # Logout source server
+
+        shell.send("exit\n")
+
+        read_output(shell,1)
+
+
+
+    except Exception as e:
+
+
+        results.append({
+
+            "SourceHost": source,
+
+            "DestinationIP": "",
+
+            "Port": "",
+
+            "Status": "ERROR",
+
+            "Output": str(e),
+
+            "urgRow": urgRow
+
+        })
 
 
 
@@ -233,17 +359,28 @@ jump_ssh.close()
 
 
 
+# =====================================
 # Save result
+# =====================================
+
 
 result_df = pd.DataFrame(results)
 
 
 result_df.to_excel(
+
     OUTPUT_FILE,
+
     index=False
+
 )
 
 
+
 print(
-    f"Completed. Result saved: {OUTPUT_FILE}"
+    "\nCompleted."
+)
+
+print(
+    f"Result saved: {OUTPUT_FILE}"
 )
