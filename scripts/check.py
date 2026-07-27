@@ -89,7 +89,7 @@ def login_source(shell, source, user, password):
 def run_nc(shell, destination, port):
 
     cmd = (
-        f"nc -zvw5 "
+        f"nc -zvw 2 "
         f"{destination} "
         f"{port}\n"
     )
@@ -115,6 +115,11 @@ def run_nc(shell, destination, port):
     return status, output.strip()
 
 
+def clean_string(val):
+    illegal_chars = re.compile(r"[\x00-\x08\x0b-\x0c\x0e-\x1f]")
+    if isinstance(val, str):
+        return illegal_chars.sub("", val)
+    return val
 
 # ==========================
 # Main
@@ -171,6 +176,7 @@ source_tests = defaultdict(list)
 
 for _, row in df.iterrows():
 
+    urgrow = str(row["Row"]).strip()
 
     sources = (
         str(row["SourceHost"])
@@ -190,7 +196,6 @@ for _, row in df.iterrows():
 
     port = str(row["Port"]).strip()
 
-    urgrow = str(row["Row"]).strip()
 
 
 
@@ -224,7 +229,7 @@ for _, row in df.iterrows():
 
                 "password": password,
 
-                "urgRow": urgrow
+                "urgrow": urgrow
 
             })
 
@@ -305,7 +310,9 @@ for source, tests in source_tests.items():
 
                 test["port"]
 
+
             )
+
 
 
             results.append({
@@ -320,7 +327,7 @@ for source, tests in source_tests.items():
 
                 "Output": output,
 
-                "urgRow": urgRow
+                "urgRow": test["urgrow"]
 
             })
 
@@ -349,7 +356,7 @@ for source, tests in source_tests.items():
 
             "Output": str(e),
 
-            "urgRow": urgRow
+            "urgRow": test["urgrow"]
 
         })
 
@@ -366,6 +373,7 @@ jump_ssh.close()
 
 result_df = pd.DataFrame(results)
 
+result_df = result_df(clean_string)
 
 result_df.to_excel(
 
