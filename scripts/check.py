@@ -4,7 +4,7 @@ import time
 import pandas as pd
 import paramiko
 from collections import defaultdict
-
+import re
 
 # ==========================
 # Jumphost Configuration
@@ -12,7 +12,7 @@ from collections import defaultdict
 
 JUMP_HOST = "10.19.135.3"
 JUMP_USER = "xl242103"
-JUMP_PASS = "password123"
+JUMP_PASS = "xl242103"
 
 # ==========================
 
@@ -84,7 +84,23 @@ def login_source(shell, source, user, password):
 
     return output
 
+illegal_chars = re.compile(r"[\x00-\x08\x0B-\x0C\x0E-\x1F\x7F]")
+ansi_escape = re.compile(r"\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])")
 
+def clean_output(val):
+    if isinstance(val, str):
+        # Remove terminal ANSI escape codes
+        val = ansi_escape.sub("", val)
+
+        # Remove illegal Excel XML characters
+        val = illegal_chars.sub("", val)
+
+        # Normalize line endings
+        val = val.replace("\r", "").replace("\n", "\n")
+
+        return val.strip()
+
+    return val
 
 def run_nc(shell, destination, port):
 
@@ -98,7 +114,7 @@ def run_nc(shell, destination, port):
 
 
     output = read_output(shell, 3)
-
+    output = clean_output(output)
 
     if (
         "succeeded" in output.lower()
@@ -115,12 +131,6 @@ def run_nc(shell, destination, port):
     return status, output.strip()
 
 
-def clean_string(val):
-    illegal_chars = re.compile(r"[\x00-\x08\x0b-\x0c\x0e-\x1f]")
-    if isinstance(val, str):
-        return illegal_chars.sub("", val)
-    return val
-
 # ==========================
 # Main
 # ==========================
@@ -133,7 +143,12 @@ if len(sys.argv) < 2:
     )
 
     sys.exit(1)
-
+    
+ROW_PICK = 0
+try:
+    ROW_PICK = sys.argv[2]
+except IndexError:
+    print("No row number provided, running all")
 
 
 INPUT_FILE = sys.argv[1]
@@ -195,8 +210,13 @@ for _, row in df.iterrows():
     password = str(row["pass"]).strip()
 
     port = str(row["Port"]).strip()
-
-
+    
+    if ROW_PICK == 0:
+        pass
+    elif ROW_PICK != urgrow:
+        continue
+    else:
+        pass
 
 
     for source in sources:
@@ -338,9 +358,8 @@ for source, tests in source_tests.items():
         shell.send("exit\n")
 
         read_output(shell,1)
-
-
-
+        
+    
     except Exception as e:
 
 
@@ -359,6 +378,17 @@ for source, tests in source_tests.items():
             "urgRow": test["urgrow"]
 
         })
+        
+    OUTPUT_FILE_prog = "tmp_" + urgrow + ".xlsx"
+    result_df = pd.DataFrame(results)
+
+    result_df.to_excel(
+
+        OUTPUT_FILE_prog,
+
+        index=False
+
+)
 
 
 
@@ -372,8 +402,6 @@ jump_ssh.close()
 
 
 result_df = pd.DataFrame(results)
-
-result_df = result_df(clean_string)
 
 result_df.to_excel(
 
