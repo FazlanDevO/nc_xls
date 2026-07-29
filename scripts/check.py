@@ -15,9 +15,9 @@ results_lock = Lock()
 # Configurations
 # ==========================
 
-JUMP_HOST = "10.19.135.3"
-JUMP_USER = "xl242103"
-JUMP_PASS = "xl242103"
+JUMP_HOST = ""
+JUMP_USER = ""
+JUMP_PASS = ""
 MAX_WORKERS = 10
 illegal_chars = re.compile(r"[\x00-\x08\x0B-\x0C\x0E-\x1F\x7F]")
 ansi_escape = re.compile(r"\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])")
