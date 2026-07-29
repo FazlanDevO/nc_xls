@@ -5,17 +5,24 @@ import pandas as pd
 import paramiko
 from collections import defaultdict
 import re
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from threading import Lock
+
+excel_lock = Lock()
+results_lock = Lock()
 
 # ==========================
-# Jumphost Configuration
+# Configurations
 # ==========================
 
 JUMP_HOST = "10.19.135.3"
 JUMP_USER = "xl242103"
 JUMP_PASS = "xl242103"
+MAX_WORKERS = 10
+illegal_chars = re.compile(r"[\x00-\x08\x0B-\x0C\x0E-\x1F\x7F]")
+ansi_escape = re.compile(r"\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])")
 
 # ==========================
-
 
 def ssh_connect(host, user, password):
 
@@ -38,15 +45,22 @@ def ssh_connect(host, user, password):
 
 
 
-def read_output(shell, wait=2):
-
-    time.sleep(wait)
+def read_output(shell, timeout=5):
 
     output = ""
+    end_time = time.time() + timeout
 
-    while shell.recv_ready():
+    while time.time() < end_time:
 
-        output += shell.recv(65535).decode()
+        if shell.recv_ready():
+
+            output += shell.recv(65535).decode(errors="ignore")
+
+            # Reset timeout whenever new data arrives
+            end_time = time.time() + 1
+
+        else:
+            time.sleep(0.2)
 
     return output
 
@@ -84,8 +98,7 @@ def login_source(shell, source, user, password):
 
     return output
 
-illegal_chars = re.compile(r"[\x00-\x08\x0B-\x0C\x0E-\x1F\x7F]")
-ansi_escape = re.compile(r"\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])")
+
 
 def clean_output(val):
     if isinstance(val, str):
@@ -266,44 +279,28 @@ print(
 # =====================================
 
 
-print(
-    "Connecting to jumphost..."
-)
-
-
-jump_ssh = ssh_connect(
-    JUMP_HOST,
-    JUMP_USER,
-    JUMP_PASS
-)
-
-
-
 results = []
 
 
+def process_source(source, tests):
 
-# =====================================
-# Login once per SourceHost
-# =====================================
+    local_results = []
 
-
-for source, tests in source_tests.items():
-
-
-    print(
-        f"\nConnecting source: {source}"
-    )
-
-
-    first = tests[0]
-
-
-    shell = jump_ssh.invoke_shell()
-
+    jump_ssh = None
 
     try:
 
+        print(f"[{source}] Connecting to jumphost...")
+
+        jump_ssh = ssh_connect(
+            JUMP_HOST,
+            JUMP_USER,
+            JUMP_PASS
+        )
+
+        shell = jump_ssh.invoke_shell()
+
+        first = tests[0]
 
         login_source(
             shell,
@@ -312,89 +309,86 @@ for source, tests in source_tests.items():
             first["password"]
         )
 
-
+        print(f"[{source}] Login successful")
 
         for test in tests:
 
-
             print(
-                f"  nc {test['destination']}:{test['port']}"
+                f"[{source}] nc {test['destination']}:{test['port']}"
             )
-
 
             status, output = run_nc(
-
                 shell,
-
                 test["destination"],
-
                 test["port"]
-
-
             )
 
-
-
-            results.append({
-
+            local_results.append({
                 "SourceHost": source,
-
                 "DestinationIP": test["destination"],
-
                 "Port": test["port"],
-
                 "Status": status,
-
                 "Output": output,
-
                 "urgRow": test["urgrow"]
-
             })
 
-
-
-        # Logout source server
-
         shell.send("exit\n")
+        read_output(shell, 1)
 
-        read_output(shell,1)
-        
-    
     except Exception as e:
 
-
-        results.append({
-
+        local_results.append({
             "SourceHost": source,
-
             "DestinationIP": "",
-
             "Port": "",
-
             "Status": "ERROR",
-
             "Output": str(e),
-
-            "urgRow": test["urgrow"]
-
+            "urgRow": tests[0]["urgrow"]
         })
+
+    finally:
+
+        if jump_ssh:
+            jump_ssh.close()
+    
+    if ROW_PICK != 0:
+
+        with results_lock:
+            results.extend(local_results)
+
+            result_df = pd.DataFrame(results)
         
-    OUTPUT_FILE_prog = "tmp_" + urgrow + ".xlsx"
-    result_df = pd.DataFrame(results)
 
-    result_df.to_excel(
+            OUTPUT_FILE_prog = (
+                os.path.splitext(INPUT_FILE)[0]
+            + "tmp_Progressive.xlsx"
+            )
 
-        OUTPUT_FILE_prog,
+            with excel_lock:
+                result_df.to_excel(
+                    OUTPUT_FILE_prog,
+                    index=False
+                )
 
-        index=False
+    print(f"[{source}] Completed")
 
-)
+    return True
+
+# =====================================
+# Multi Thread
+# =====================================
 
 
+with ThreadPoolExecutor(max_workers=MAX_WORKERS) as executor:
 
-jump_ssh.close()
+    futures = [
+        executor.submit(process_source, source, tests)
+        for source, tests in source_tests.items()
+    ]
 
-
+    for future in as_completed(futures):
+        future.result()
+        
 
 # =====================================
 # Save result
